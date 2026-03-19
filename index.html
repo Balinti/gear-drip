@@ -1,0 +1,1102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-4099346100621490" crossorigin="anonymous"></script>
+  <title>Drip Forge — Hyper-Casual Magnet Reflex Game</title>
+  <meta name="description" content="Free browser game. Tap to pulse your magnetic funnel, catch copper drops, dodge deadly slag. Build chain combos up to ×5. Survive the surge. No download needed.">
+  <meta name="keywords" content="hyper casual game, browser game, free online game, reflex game, tap game, one tap game, html5 game">
+  <meta name="theme-color" content="#1a0800">
+  <meta property="og:title" content="Drip Forge — Time your pulse. Catch copper. Dodge the slag.">
+  <meta property="og:description" content="One-tap hyper-casual reflex game. Build copper chains, avoid the slag, survive the surge. Free to play.">
+  <meta property="og:url" content="https://balinti.github.io/gear-drip/">
+  <meta property="og:type" content="website">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Drip Forge — Hyper-Casual Magnet Reflex Game">
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      background: #0d0400;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      min-height: 100vh;
+      font-family: 'Courier New', monospace;
+      overflow: hidden;
+    }
+    #wrap {
+      position: relative;
+      width: 100%;
+      max-width: 420px;
+      height: 100vh;
+      max-height: 750px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+<div id="wrap"><canvas id="c"></canvas></div>
+<script>
+(function(){
+'use strict';
+
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const wrap = document.getElementById('wrap');
+
+let W, H, DPR;
+function resize() {
+  DPR = window.devicePixelRatio || 1;
+  const rect = wrap.getBoundingClientRect();
+  W = rect.width;
+  H = rect.height;
+  canvas.width = W * DPR;
+  canvas.height = H * DPR;
+  canvas.style.width = W + 'px';
+  canvas.style.height = H + 'px';
+  ctx.scale(DPR, DPR);
+}
+resize();
+window.addEventListener('resize', () => { resize(); });
+
+// ── State ──────────────────────────────────────────────────────────────────
+let state = 'start';
+let score = 0;
+let best = parseInt(localStorage.getItem('df_best') || '0');
+let dailyBest = parseInt(localStorage.getItem('df_daily_' + new Date().toDateString()) || '0');
+let chain = 0;
+let maxChain = 0;
+let slagHits = 0; // 0-3, 3 = dead
+let phase = 1;
+let drops = [];
+let particles = [];
+let pulseRings = [];
+let pipes = [];
+let steamJets = [];
+let burnoutTimer = 0;
+let burnoutCooldown = 0;
+let recentPulses = [];
+let surgeTimer = 0;
+let surgeActive = false;
+let interferenceTimer = 0;
+let interferenceActive = false;
+let shakeMag = 0;
+let shakeX = 0, shakeY = 0;
+let bgHue = 25;
+let frameCount = 0;
+let dropSpawnTimer = 0;
+let challengeScore = 0;
+
+// Parse challenge param
+const urlParams = new URLSearchParams(window.location.search);
+if (urlParams.get('challenge')) challengeScore = parseInt(urlParams.get('challenge')) || 0;
+
+// ── Funnel ─────────────────────────────────────────────────────────────────
+const funnel = {
+  x: 0, y: 0, w: 80, h: 40,
+  cracks: 0,
+  glowPhase: 0,
+  burnoutBar: 0
+};
+
+// ── Pipe decoration ────────────────────────────────────────────────────────
+function initPipes() {
+  pipes = [];
+  for (let i = 0; i < 4; i++) {
+    pipes.push({
+      x: (i < 2 ? -20 : W + 20),
+      y: H * 0.1 + Math.random() * H * 0.6,
+      w: 18, h: 60 + Math.random() * 80,
+      side: i < 2 ? 'left' : 'right'
+    });
+  }
+  steamJets = [];
+  for (let i = 0; i < 3; i++) {
+    steamJets.push({ t: Math.random() * Math.PI * 2 });
+  }
+}
+
+// ── Helpers ────────────────────────────────────────────────────────────────
+function rnd(a, b) { return a + Math.random() * (b - a); }
+function lerp(a, b, t) { return a + (b - a) * t; }
+function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+function getPhase() {
+  if (score < 20) return 1;
+  if (score < 45) return 2;
+  if (score < 80) return 3;
+  if (score < 120) return 4;
+  return 5;
+}
+
+function getPulseRadius() {
+  let base = W * 0.28;
+  if (burnoutCooldown > 0) base *= 0.6;
+  return base;
+}
+
+function getSlagChance() {
+  const p = getPhase();
+  if (p === 1) return 0.08;
+  if (p === 2) return 0.16;
+  if (p === 3) return 0.22;
+  if (p === 4) return 0.26;
+  return 0.30;
+}
+
+function getDropSpeed() {
+  const p = getPhase();
+  let base = H * (0.0015 + p * 0.0004);
+  if (surgeActive) base *= 2;
+  return base;
+}
+
+function getLanes() {
+  return getPhase() === 1 ? 2 : 3;
+}
+
+// ── Drop creation ──────────────────────────────────────────────────────────
+let honeymoonPulses = 0;
+function spawnDrop() {
+  const lanes = getLanes();
+  const laneW = W / (lanes + 1);
+  const laneIdx = Math.floor(Math.random() * lanes);
+  const x = laneW * (laneIdx + 1);
+  const isSlag = honeymoonPulses < 3 ? false : Math.random() < getSlagChance();
+  const isDecoy = !isSlag && getPhase() >= 4 && Math.random() < 0.08;
+  const isChainDrop = !isSlag && !isDecoy && getPhase() >= 3 && Math.random() < 0.10;
+  return {
+    x, y: -20,
+    vy: getDropSpeed(),
+    type: isSlag ? 'slag' : 'copper',
+    isDecoy,
+    isChainDrop,
+    chainId: isChainDrop ? Date.now() : null,
+    r: isSlag ? 12 : 10,
+    hue: isSlag ? 0 : 28,
+    shimmerPhase: Math.random() * Math.PI * 2,
+    driftVx: isSlag ? rnd(0.3, 0.8) * (Math.random() < 0.5 ? 1 : -1) : 0,
+    caught: false,
+    missed: false
+  };
+}
+
+// ── Particles ──────────────────────────────────────────────────────────────
+function spawnParticles(x, y, count, color, speed, life) {
+  for (let i = 0; i < count; i++) {
+    const a = (Math.PI * 2 / count) * i + rnd(-0.3, 0.3);
+    const spd = rnd(speed * 0.5, speed);
+    particles.push({
+      x, y,
+      vx: Math.cos(a) * spd,
+      vy: Math.sin(a) * spd,
+      life, maxLife: life,
+      color, r: rnd(2, 5)
+    });
+  }
+}
+
+function spawnGearFragment(x, y) {
+  for (let i = 0; i < 3; i++) {
+    const a = rnd(0, Math.PI * 2);
+    particles.push({
+      x, y,
+      vx: Math.cos(a) * rnd(1.5, 3),
+      vy: Math.sin(a) * rnd(1.5, 3),
+      life: 0.4, maxLife: 0.4,
+      color: '#f5a623', r: rnd(4, 8),
+      isGear: true, rot: rnd(0, Math.PI * 2), rotV: rnd(-0.15, 0.15)
+    });
+  }
+}
+
+function spawnSlagNearMiss(x, y, angle) {
+  for (let i = 0; i < 8; i++) {
+    const a = angle + rnd(-0.5, 0.5);
+    particles.push({
+      x, y,
+      vx: Math.cos(a) * rnd(2, 5),
+      vy: Math.sin(a) * rnd(2, 5),
+      life: 0.35, maxLife: 0.35,
+      color: '#ffffff', r: rnd(1.5, 3)
+    });
+  }
+}
+
+// ── Pulse ring ─────────────────────────────────────────────────────────────
+function firePulse() {
+  if (state !== 'playing') return;
+  const now = performance.now() / 1000;
+
+  // Burnout check
+  recentPulses = recentPulses.filter(t => now - t < 2);
+  recentPulses.push(now);
+  if (recentPulses.length >= 4) {
+    burnoutCooldown = 1.5;
+    burnoutTimer = 1.5;
+    recentPulses = [];
+  }
+
+  const pr = getPulseRadius();
+  pulseRings.push({ x: funnel.x, y: funnel.y - funnel.h * 0.3, r: 0, maxR: pr, life: 0.3, maxLife: 0.3 });
+
+  honeymoonPulses++;
+
+  let coppersThisPulse = 0;
+  let slagThisPulse = 0;
+  let nearMissCount = 0;
+
+  drops.forEach(d => {
+    if (d.caught || d.missed) return;
+    const dx = d.x - funnel.x;
+    const dy = d.y - (funnel.y - funnel.h * 0.3);
+    const dist = Math.sqrt(dx * dx + dy * dy);
+    const effective = d.type === 'slag' ? pr * 0.85 : pr;
+    if (dist < effective) {
+      d.caught = true;
+      if (d.type === 'copper') {
+        coppersThisPulse++;
+        spawnParticles(d.x, d.y, 12, '#f5a623', 4, 0.5);
+        spawnGearFragment(d.x, d.y);
+      } else {
+        slagThisPulse++;
+        slagHits++;
+        shakeMag = 8;
+        spawnParticles(d.x, d.y, 10, '#ff3300', 5, 0.4);
+      }
+    } else if (d.type === 'slag' && dist < pr * 1.15 && dist > effective) {
+      // Near-miss
+      nearMissCount++;
+      const angle = Math.atan2(dy, dx) + Math.PI;
+      spawnSlagNearMiss(d.x, d.y, angle);
+    }
+  });
+
+  if (slagThisPulse > 0) {
+    chain = 0;
+  } else if (coppersThisPulse > 0) {
+    chain = Math.min(chain + 1, 5);
+    honeymoonPulses = Math.max(honeymoonPulses, 3);
+  }
+  maxChain = Math.max(maxChain, chain);
+
+  const mult = getMultiplier();
+  const pts = coppersThisPulse * mult;
+  score += pts;
+  if (pts > 0) showFloatingScore(funnel.x, funnel.y - 60, '+' + pts, mult);
+
+  if (score > best) best = score;
+  const today = new Date().toDateString();
+  if (score > dailyBest) {
+    dailyBest = score;
+    localStorage.setItem('df_daily_' + today, dailyBest);
+  }
+
+  if (slagHits >= 3) {
+    triggerDeath();
+  }
+}
+
+// ── Floating score popups ──────────────────────────────────────────────────
+let floaters = [];
+function showFloatingScore(x, y, text, mult) {
+  floaters.push({ x, y, text, mult, life: 0.8, maxLife: 0.8, vy: -1.5 });
+}
+
+// ── Getters ────────────────────────────────────────────────────────────────
+function getMultiplier() {
+  if (chain <= 1) return 1;
+  if (chain === 2) return 2;
+  if (chain === 3) return 3;
+  if (chain === 4) return 4;
+  return 5;
+}
+
+// ── Death ──────────────────────────────────────────────────────────────────
+let deathAnimT = 0;
+function triggerDeath() {
+  state = 'gameover';
+  shakeMag = 20;
+  deathAnimT = 0;
+  localStorage.setItem('df_best', best);
+  spawnParticles(funnel.x, funnel.y, 40, '#f5a623', 6, 1.2);
+  spawnParticles(funnel.x, funnel.y, 20, '#ff4400', 8, 1.0);
+}
+
+// ── Init game ──────────────────────────────────────────────────────────────
+function initGame() {
+  score = 0; chain = 0; maxChain = 0; slagHits = 0; phase = 1;
+  drops = []; particles = []; pulseRings = []; floaters = [];
+  burnoutTimer = 0; burnoutCooldown = 0; recentPulses = [];
+  surgeTimer = 0; surgeActive = false;
+  interferenceTimer = 0; interferenceActive = false;
+  shakeMag = 0; frameCount = 0; dropSpawnTimer = 0;
+  honeymoonPulses = 0;
+  bgHue = 25;
+  funnel.x = W / 2;
+  funnel.y = H - 80;
+  funnel.cracks = 0;
+  funnel.glowPhase = 0;
+  initPipes();
+}
+
+// ── Update ─────────────────────────────────────────────────────────────────
+let lastTime = 0;
+function update(dt) {
+  if (state !== 'playing') return;
+
+  frameCount++;
+  phase = getPhase();
+
+  // Background hue
+  bgHue = lerp(bgHue, 25 + score * 0.3, 0.02);
+  bgHue = clamp(bgHue, 25, 55);
+
+  // Screen shake
+  if (shakeMag > 0) {
+    shakeMag *= 0.85;
+    shakeX = rnd(-shakeMag, shakeMag);
+    shakeY = rnd(-shakeMag, shakeMag);
+    if (shakeMag < 0.5) { shakeMag = 0; shakeX = 0; shakeY = 0; }
+  }
+
+  // Burnout cooldown
+  if (burnoutCooldown > 0) {
+    burnoutCooldown -= dt;
+    if (burnoutCooldown <= 0) burnoutCooldown = 0;
+  }
+  funnel.glowPhase += dt * 2;
+
+  // Surge events (phase 4+)
+  if (phase >= 4) {
+    surgeTimer += dt;
+    if (!surgeActive && surgeTimer > 12) {
+      surgeActive = true;
+      surgeTimer = 0;
+    } else if (surgeActive && surgeTimer > 3) {
+      surgeActive = false;
+      surgeTimer = 0;
+    }
+  }
+
+  // Magnetic interference (phase 5)
+  if (phase >= 5) {
+    interferenceTimer += dt;
+    if (!interferenceActive && interferenceTimer > 15) {
+      interferenceActive = true;
+      interferenceTimer = 0;
+    } else if (interferenceActive && interferenceTimer > 4) {
+      interferenceActive = false;
+      interferenceTimer = 0;
+    }
+  }
+
+  // Spawn drops
+  let spawnInterval = Math.max(0.6, 1.4 - phase * 0.15);
+  if (surgeActive) spawnInterval *= 0.5;
+  dropSpawnTimer += dt;
+  while (dropSpawnTimer >= spawnInterval) {
+    dropSpawnTimer -= spawnInterval;
+    drops.push(spawnDrop());
+    // Phase 2+: chance of pair of slags
+    if (phase >= 2 && Math.random() < 0.08) {
+      const extra = spawnDrop();
+      extra.type = 'slag';
+      drops.push(extra);
+    }
+  }
+
+  // Update drops
+  const funnelCX = funnel.x;
+  const funnelCY = funnel.y - funnel.h * 0.3;
+  drops = drops.filter(d => {
+    if (d.caught) return false;
+    d.y += d.vy;
+
+    // Passive drift
+    const dx = funnelCX - d.x;
+    const absDx = Math.abs(dx);
+    if (d.type === 'copper') {
+      // Weak inward pull
+      d.x += dx * 0.008;
+    } else if (d.type === 'slag') {
+      // Outward drift (or inward during interference)
+      if (interferenceActive) {
+        d.x += dx * 0.012;
+      } else {
+        d.driftVx += rnd(-0.05, 0.05);
+        d.driftVx = clamp(d.driftVx, -1.2, 1.2);
+        d.x += d.driftVx;
+        // Keep in bounds
+        if (d.x < 20) d.driftVx = Math.abs(d.driftVx);
+        if (d.x > W - 20) d.driftVx = -Math.abs(d.driftVx);
+      }
+    }
+
+    // Miss check
+    if (d.y > H + 20) {
+      if (d.type === 'copper' && !d.caught) {
+        // Missed copper — reset chain
+        chain = 0;
+      }
+      return false;
+    }
+    return true;
+  });
+
+  // Update pulse rings
+  pulseRings = pulseRings.filter(p => {
+    p.r = lerp(p.r, p.maxR, 0.18);
+    p.life -= dt;
+    return p.life > 0;
+  });
+
+  // Update particles
+  particles = particles.filter(p => {
+    p.x += p.vx; p.y += p.vy;
+    p.vy += 0.12;
+    p.vx *= 0.95;
+    p.life -= dt;
+    if (p.isGear) p.rot += p.rotV;
+    return p.life > 0;
+  });
+
+  // Update floaters
+  floaters = floaters.filter(f => {
+    f.y += f.vy;
+    f.life -= dt;
+    return f.life > 0;
+  });
+
+  // Burnout smoke
+  if (burnoutCooldown > 0 && Math.random() < 0.3) {
+    particles.push({
+      x: funnel.x + rnd(-15, 15),
+      y: funnel.y - funnel.h,
+      vx: rnd(-0.5, 0.5), vy: rnd(-2, -0.5),
+      life: 0.8, maxLife: 0.8,
+      color: '#887766', r: rnd(4, 8)
+    });
+  }
+}
+
+// ── Draw helpers ───────────────────────────────────────────────────────────
+function drawPipes() {
+  ctx.save();
+  pipes.forEach(p => {
+    ctx.fillStyle = '#1a0d05';
+    ctx.strokeStyle = '#3a1f0a';
+    ctx.lineWidth = 2;
+    const x = p.side === 'left' ? 0 : W - p.w;
+    ctx.fillRect(x, p.y, p.w, p.h);
+    ctx.strokeRect(x, p.y, p.w, p.h);
+  });
+  ctx.restore();
+}
+
+function drawSteam(dt) {
+  steamJets.forEach((s, i) => {
+    s.t += dt * 1.5;
+    const opacity = (Math.sin(s.t) * 0.5 + 0.5) * 0.3;
+    const px = pipes[i % pipes.length];
+    const sx = px.side === 'left' ? px.w + 2 : W - px.w - 2;
+    const sy = px.y + px.h * 0.3;
+    ctx.save();
+    ctx.globalAlpha = opacity;
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(sx, sy);
+    ctx.bezierCurveTo(sx + 15, sy - 10, sx + 25, sy - 25, sx + 10, sy - 40);
+    ctx.stroke();
+    ctx.restore();
+  });
+}
+
+function drawFunnel() {
+  const fx = funnel.x, fy = funnel.y;
+  const fw = funnel.w, fh = funnel.h;
+  const cx = fx, cy = fy - fh * 0.3;
+
+  // Glow aura for chain
+  const mult = getMultiplier();
+  if (mult >= 2) {
+    const auraR = fw * 0.7 + Math.sin(funnel.glowPhase * 3) * 5;
+    const auraAlpha = (mult - 1) * 0.15;
+    ctx.save();
+    ctx.globalAlpha = auraAlpha;
+    const auraGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, auraR + 20);
+    auraGrad.addColorStop(0, mult >= 5 ? '#ffaa00' : '#f5a623');
+    auraGrad.addColorStop(1, 'transparent');
+    ctx.fillStyle = auraGrad;
+    ctx.beginPath();
+    ctx.arc(cx, cy, auraR + 20, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Funnel shape
+  ctx.save();
+  ctx.lineWidth = 3;
+
+  // Burnout tint
+  const burnoutFrac = burnoutCooldown / burnoutTimer;
+  const funnelColor = burnoutCooldown > 0
+    ? `hsl(${lerp(28, 20, burnoutFrac)}, ${lerp(85, 50, burnoutFrac)}%, ${lerp(55, 35, burnoutFrac)}%)`
+    : `hsl(28, 85%, 55%)`;
+
+  const grad = ctx.createLinearGradient(fx - fw / 2, fy - fh, fx + fw / 2, fy);
+  grad.addColorStop(0, '#3a1a05');
+  grad.addColorStop(1, funnelColor);
+  ctx.fillStyle = grad;
+  ctx.strokeStyle = funnelColor;
+
+  // Draw trapezoid funnel
+  ctx.beginPath();
+  ctx.moveTo(fx - fw * 0.6, fy - fh);
+  ctx.lineTo(fx + fw * 0.6, fy - fh);
+  ctx.lineTo(fx + fw * 0.25, fy);
+  ctx.lineTo(fx - fw * 0.25, fy);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Inner glow
+  if (mult >= 5) {
+    ctx.globalAlpha = 0.5 + Math.sin(funnel.glowPhase * 5) * 0.3;
+    ctx.strokeStyle = '#ffcc44';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(fx - fw * 0.5, fy - fh + 4);
+    ctx.lineTo(fx + fw * 0.5, fy - fh + 4);
+    ctx.lineTo(fx + fw * 0.2, fy - 4);
+    ctx.lineTo(fx - fw * 0.2, fy - 4);
+    ctx.closePath();
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+
+  // Cracks
+  ctx.strokeStyle = '#ff2200';
+  ctx.lineWidth = 2;
+  for (let i = 0; i < funnel.cracks; i++) {
+    ctx.beginPath();
+    const cx2 = fx - 10 + i * 14;
+    ctx.moveTo(cx2, fy - fh + 5);
+    ctx.lineTo(cx2 + 4, fy - fh + 12);
+    ctx.lineTo(cx2 - 2, fy - fh + 20);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawDrop(d) {
+  ctx.save();
+  if (d.type === 'copper') {
+    // Drip shape with trail
+    const c = d.isDecoy ? `hsl(${28 + Math.sin(d.shimmerPhase + frameCount * 0.05) * 15}, 80%, 55%)` : '#f5a623';
+    const grd = ctx.createRadialGradient(d.x, d.y, 0, d.x, d.y, d.r);
+    grd.addColorStop(0, '#ffdd88');
+    grd.addColorStop(0.5, c);
+    grd.addColorStop(1, '#a84a00');
+    ctx.fillStyle = grd;
+    ctx.shadowColor = c;
+    ctx.shadowBlur = 8;
+    ctx.beginPath();
+    ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
+    ctx.fill();
+    // Drip tail
+    ctx.beginPath();
+    ctx.moveTo(d.x - 3, d.y - d.r);
+    ctx.quadraticCurveTo(d.x, d.y - d.r - 12, d.x + 2, d.y - d.r - 18);
+    ctx.strokeStyle = c;
+    ctx.lineWidth = 2.5;
+    ctx.globalAlpha = 0.6;
+    ctx.stroke();
+    // Decoy shimmer
+    if (d.isDecoy) {
+      ctx.globalAlpha = 0.3 + Math.abs(Math.sin(d.shimmerPhase + frameCount * 0.08)) * 0.3;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(d.x, d.y, d.r + 3, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  } else {
+    // Slag: jagged solid shard
+    ctx.shadowColor = '#ff4400';
+    ctx.shadowBlur = 10;
+    ctx.fillStyle = `hsl(${10 + Math.sin(frameCount * 0.05) * 8}, 100%, 55%)`;
+    ctx.strokeStyle = '#ffaa00';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    const pts = 7;
+    for (let i = 0; i < pts; i++) {
+      const a = (Math.PI * 2 / pts) * i;
+      const r = d.r * (0.7 + (i % 2) * 0.5);
+      if (i === 0) ctx.moveTo(d.x + Math.cos(a) * r, d.y + Math.sin(a) * r);
+      else ctx.lineTo(d.x + Math.cos(a) * r, d.y + Math.sin(a) * r);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawParticles() {
+  particles.forEach(p => {
+    const alpha = p.life / p.maxLife;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    if (p.isGear) {
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.rot);
+      ctx.strokeStyle = '#f5a623';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, p.r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      for (let i = 0; i < 4; i++) {
+        const a = (Math.PI / 2) * i;
+        ctx.moveTo(Math.cos(a) * p.r, Math.sin(a) * p.r);
+        ctx.lineTo(Math.cos(a) * (p.r + 5), Math.sin(a) * (p.r + 5));
+      }
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r * alpha, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  });
+}
+
+function drawPulseRings() {
+  pulseRings.forEach(ring => {
+    const alpha = ring.life / ring.maxLife;
+    ctx.save();
+    ctx.globalAlpha = alpha * 0.7;
+    ctx.strokeStyle = burnoutCooldown > 0 ? '#ff6600' : '#f5a623';
+    ctx.lineWidth = 3;
+    ctx.shadowColor = burnoutCooldown > 0 ? '#ff6600' : '#f5a623';
+    ctx.shadowBlur = 12;
+    ctx.beginPath();
+    ctx.arc(ring.x, ring.y - 0, ring.r, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  });
+}
+
+function drawHUD() {
+  // Score
+  ctx.save();
+  ctx.font = `bold ${Math.round(W * 0.1)}px 'Courier New', monospace`;
+  ctx.fillStyle = '#f5a623';
+  ctx.textAlign = 'center';
+  ctx.shadowColor = '#f5a623';
+  ctx.shadowBlur = 15;
+  ctx.fillText(score, W / 2, 55);
+
+  // Best
+  ctx.font = `${Math.round(W * 0.035)}px 'Courier New', monospace`;
+  ctx.fillStyle = '#886633';
+  ctx.shadowBlur = 0;
+  ctx.fillText('BEST ' + best, W / 2, 78);
+
+  // Chain multiplier
+  const mult = getMultiplier();
+  if (chain >= 2) {
+    ctx.font = `bold ${Math.round(W * 0.055)}px 'Courier New', monospace`;
+    ctx.fillStyle = `hsl(${40 + chain * 5}, 100%, 60%)`;
+    ctx.shadowColor = ctx.fillStyle;
+    ctx.shadowBlur = 10;
+    ctx.textAlign = 'right';
+    ctx.fillText('×' + mult, W - 12, 55);
+    ctx.font = `${Math.round(W * 0.03)}px 'Courier New', monospace`;
+    ctx.fillStyle = '#886633';
+    ctx.shadowBlur = 0;
+    ctx.fillText('CHAIN', W - 12, 73);
+  }
+
+  // Slag hearts
+  ctx.textAlign = 'left';
+  ctx.font = `${Math.round(W * 0.04)}px monospace`;
+  ctx.shadowBlur = 0;
+  for (let i = 0; i < 3; i++) {
+    ctx.fillStyle = i < (3 - slagHits) ? '#ff4400' : '#332211';
+    ctx.fillText('♦', 10 + i * 22, 55);
+  }
+
+  // Phase label
+  if (phase > 1) {
+    ctx.font = `${Math.round(W * 0.028)}px 'Courier New', monospace`;
+    ctx.fillStyle = '#665533';
+    ctx.textAlign = 'left';
+    ctx.fillText('PHASE ' + phase, 10, 73);
+  }
+
+  ctx.restore();
+
+  // Burnout bar
+  if (burnoutCooldown > 0) {
+    const bx = funnel.x - 40, by = funnel.y - funnel.h - 16;
+    const bw = 80, bh = 8;
+    const frac = burnoutCooldown / burnoutTimer;
+    ctx.save();
+    ctx.fillStyle = '#220800';
+    ctx.fillRect(bx, by, bw, bh);
+    ctx.fillStyle = `hsl(${20 + frac * 20}, 100%, 50%)`;
+    ctx.fillRect(bx, by, bw * frac, bh);
+    ctx.strokeStyle = '#554422';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(bx, by, bw, bh);
+    ctx.font = `${Math.round(W * 0.025)}px 'Courier New', monospace`;
+    ctx.fillStyle = '#ff6600';
+    ctx.textAlign = 'center';
+    ctx.fillText('BURNOUT', funnel.x, by - 2);
+    ctx.restore();
+  }
+
+  // Surge warning
+  if (phase >= 4 && !surgeActive && surgeTimer > 10) {
+    const pulse = Math.abs(Math.sin(frameCount * 0.15));
+    ctx.save();
+    ctx.globalAlpha = pulse * 0.8;
+    ctx.strokeStyle = '#ff2200';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(0, 0, W, H);
+    ctx.font = `bold ${Math.round(W * 0.06)}px 'Courier New', monospace`;
+    ctx.fillStyle = '#ff4400';
+    ctx.textAlign = 'center';
+    ctx.fillText('SURGE INCOMING', W / 2, H / 2 - 40);
+    ctx.restore();
+  }
+
+  // Surge active
+  if (surgeActive) {
+    ctx.save();
+    ctx.globalAlpha = 0.15 + Math.abs(Math.sin(frameCount * 0.1)) * 0.1;
+    ctx.fillStyle = '#ff4400';
+    ctx.fillRect(0, 0, W, H);
+    ctx.restore();
+    ctx.save();
+    ctx.font = `bold ${Math.round(W * 0.05)}px 'Courier New', monospace`;
+    ctx.fillStyle = '#ff8844';
+    ctx.textAlign = 'center';
+    ctx.fillText('⚡ SURGE ⚡', W / 2, 105);
+    ctx.restore();
+  }
+
+  // Interference active
+  if (interferenceActive) {
+    ctx.save();
+    ctx.globalAlpha = 0.1 + Math.abs(Math.sin(frameCount * 0.08)) * 0.05;
+    ctx.fillStyle = '#4400ff';
+    ctx.fillRect(0, 0, W, H);
+    ctx.restore();
+    ctx.save();
+    ctx.font = `bold ${Math.round(W * 0.04)}px 'Courier New', monospace`;
+    ctx.fillStyle = '#8866ff';
+    ctx.textAlign = 'center';
+    ctx.fillText('⚡ INTERFERENCE ⚡', W / 2, 105);
+    ctx.restore();
+  }
+
+  // Floating score popups
+  floaters.forEach(f => {
+    const alpha = f.life / f.maxLife;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.font = `bold ${Math.round(W * 0.045 * (0.8 + f.mult * 0.1))}px 'Courier New', monospace`;
+    ctx.fillStyle = f.mult >= 5 ? '#ffcc44' : '#f5a623';
+    ctx.textAlign = 'center';
+    ctx.shadowColor = ctx.fillStyle;
+    ctx.shadowBlur = 8;
+    ctx.fillText(f.text, f.x, f.y);
+    ctx.restore();
+  });
+}
+
+// ── Draw background ────────────────────────────────────────────────────────
+function drawBackground() {
+  const h = bgHue;
+  const grad = ctx.createLinearGradient(0, 0, 0, H);
+  grad.addColorStop(0, `hsl(${h}, 30%, 4%)`);
+  grad.addColorStop(0.5, `hsl(${h + 5}, 25%, 6%)`);
+  grad.addColorStop(1, `hsl(${h + 10}, 20%, 8%)`);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, W, H);
+
+  // Lane guides (subtle)
+  const lanes = getLanes();
+  ctx.save();
+  ctx.globalAlpha = 0.05;
+  ctx.strokeStyle = '#f5a623';
+  ctx.lineWidth = 1;
+  ctx.setLineDash([6, 12]);
+  for (let i = 1; i <= lanes; i++) {
+    const x = W / (lanes + 1) * i;
+    ctx.beginPath();
+    ctx.moveTo(x, 80);
+    ctx.lineTo(x, H - 100);
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+  ctx.restore();
+}
+
+// ── Start screen ───────────────────────────────────────────────────────────
+function drawStartScreen() {
+  drawBackground();
+  drawPipes();
+
+  const pulse = Math.sin(frameCount * 0.04) * 0.5 + 0.5;
+
+  ctx.save();
+  // Title
+  ctx.textAlign = 'center';
+  ctx.font = `bold ${Math.round(W * 0.15)}px 'Courier New', monospace`;
+  ctx.fillStyle = '#f5a623';
+  ctx.shadowColor = '#f5a623';
+  ctx.shadowBlur = 20 + pulse * 10;
+  ctx.fillText('DRIP', W / 2, H * 0.28);
+  ctx.fillText('FORGE', W / 2, H * 0.38);
+
+  ctx.shadowBlur = 0;
+  ctx.font = `${Math.round(W * 0.035)}px 'Courier New', monospace`;
+  ctx.fillStyle = '#aa7744';
+  ctx.fillText('Time your pulse. Catch copper.', W / 2, H * 0.48);
+  ctx.fillText('Dodge the slag.', W / 2, H * 0.52);
+
+  // How to play
+  ctx.font = `${Math.round(W * 0.032)}px 'Courier New', monospace`;
+  ctx.fillStyle = '#664422';
+  ctx.fillText('TAP = PULSE', W / 2, H * 0.61);
+  ctx.fillText('3 SLAG CAUGHT = DEAD', W / 2, H * 0.66);
+  ctx.fillText('BUILD CHAINS FOR ×5 SCORE', W / 2, H * 0.71);
+
+  // Tap to start
+  ctx.globalAlpha = 0.5 + pulse * 0.5;
+  ctx.font = `bold ${Math.round(W * 0.055)}px 'Courier New', monospace`;
+  ctx.fillStyle = '#f5a623';
+  ctx.shadowColor = '#f5a623';
+  ctx.shadowBlur = 10;
+  ctx.fillText('TAP TO START', W / 2, H * 0.85);
+
+  if (best > 0) {
+    ctx.globalAlpha = 0.6;
+    ctx.shadowBlur = 0;
+    ctx.font = `${Math.round(W * 0.032)}px 'Courier New', monospace`;
+    ctx.fillStyle = '#886633';
+    ctx.fillText('BEST: ' + best, W / 2, H * 0.92);
+  }
+
+  if (challengeScore > 0) {
+    ctx.globalAlpha = 1;
+    ctx.font = `${Math.round(W * 0.038)}px 'Courier New', monospace`;
+    ctx.fillStyle = '#ff8844';
+    ctx.fillText('BEAT ' + challengeScore + ' TO WIN!', W / 2, H * 0.96);
+  }
+  ctx.restore();
+}
+
+// ── Game over screen ───────────────────────────────────────────────────────
+function drawGameOverScreen() {
+  drawBackground();
+  drawParticles();
+
+  deathAnimT += 0.016;
+  const slideIn = clamp(deathAnimT * 4, 0, 1);
+  const eased = 1 - Math.pow(1 - slideIn, 3);
+
+  ctx.save();
+  ctx.textAlign = 'center';
+
+  // GAME OVER
+  ctx.font = `bold ${Math.round(W * 0.1)}px 'Courier New', monospace`;
+  ctx.fillStyle = '#ff4400';
+  ctx.shadowColor = '#ff4400';
+  ctx.shadowBlur = 20;
+  const goY = -60 + eased * (H * 0.18 + 60);
+  ctx.fillText('GAME OVER', W / 2, goY);
+
+  // Score
+  if (deathAnimT > 0.1) {
+    const sEased = clamp((deathAnimT - 0.1) * 5, 0, 1);
+    const sScale = 0.5 + sEased * 0.5;
+    ctx.save();
+    ctx.translate(W / 2, H * 0.32);
+    ctx.scale(sScale, sScale);
+    ctx.font = `bold ${Math.round(W * 0.18)}px 'Courier New', monospace`;
+    ctx.fillStyle = '#f5a623';
+    ctx.shadowColor = '#f5a623';
+    ctx.shadowBlur = 25;
+    ctx.fillText(score, 0, 0);
+    ctx.restore();
+  }
+
+  // Context line
+  if (deathAnimT > 0.3) {
+    ctx.globalAlpha = clamp((deathAnimT - 0.3) * 4, 0, 1);
+    ctx.shadowBlur = 0;
+    ctx.font = `${Math.round(W * 0.033)}px 'Courier New', monospace`;
+    ctx.fillStyle = '#886633';
+    ctx.fillText(`CHAIN ×${maxChain} | PHASE ${phase}`, W / 2, H * 0.47);
+  }
+
+  // PB comparison
+  if (deathAnimT > 0.45) {
+    ctx.globalAlpha = clamp((deathAnimT - 0.45) * 4, 0, 1);
+    const isNewBest = score >= best;
+    ctx.font = `${Math.round(W * 0.038)}px 'Courier New', monospace`;
+    if (isNewBest) {
+      ctx.fillStyle = '#44ff88';
+      ctx.shadowColor = '#44ff88';
+      ctx.shadowBlur = 10;
+      ctx.fillText('NEW BEST! 🔥', W / 2, H * 0.53);
+    } else {
+      ctx.fillStyle = '#ff6644';
+      ctx.shadowBlur = 0;
+      ctx.fillText((best - score) + ' pts from your best', W / 2, H * 0.53);
+    }
+
+    // Daily best
+    ctx.shadowBlur = 0;
+    ctx.font = `${Math.round(W * 0.028)}px 'Courier New', monospace`;
+    ctx.fillStyle = '#664422';
+    ctx.fillText("TODAY'S BEST: " + dailyBest, W / 2, H * 0.58);
+  }
+
+  // Tip
+  if (deathAnimT > 0.6) {
+    ctx.globalAlpha = clamp((deathAnimT - 0.6) * 3, 0, 1);
+    ctx.shadowBlur = 0;
+    ctx.font = `italic ${Math.round(W * 0.028)}px 'Courier New', monospace`;
+    ctx.fillStyle = '#554433';
+    const tips = [
+      'Patience builds chains.',
+      'Wait for slag to drift clear.',
+      'Spam-tap = burnout = death.',
+      chain === 0 ? 'No chain this run. Be selective.' : 'Good chain! Keep it up.'
+    ];
+    ctx.fillText(tips[Math.floor(Math.random() * (tips.length - 1))], W / 2, H * 0.63);
+  }
+
+  // Retry button
+  const retryPulse = Math.abs(Math.sin(deathAnimT * 3)) * 0.2;
+  ctx.globalAlpha = clamp((deathAnimT - 0.1) * 3, 0, 1) * (0.8 + retryPulse);
+  ctx.shadowColor = '#f5a623';
+  ctx.shadowBlur = 15;
+  ctx.font = `bold ${Math.round(W * 0.065)}px 'Courier New', monospace`;
+  ctx.fillStyle = '#f5a623';
+  ctx.fillText('TAP TO RETRY', W / 2, H * 0.78);
+
+  // Share
+  if (deathAnimT > 0.5) {
+    ctx.globalAlpha = 0.6;
+    ctx.shadowBlur = 0;
+    ctx.font = `${Math.round(W * 0.038)}px 'Courier New', monospace`;
+    ctx.fillStyle = '#886633';
+    ctx.fillText('SHARE SCORE', W / 2, H * 0.86);
+  }
+
+  ctx.restore();
+}
+
+// ── Share ──────────────────────────────────────────────────────────────────
+function shareScore() {
+  const url = `${location.origin}${location.pathname}?challenge=${score}`;
+  const text = `I scored ${score} in Drip Forge — copper chain ×${maxChain}. Can you beat it? ${url}`;
+  if (navigator.share) {
+    navigator.share({ title: 'Drip Forge', text, url }).catch(() => {});
+  } else {
+    navigator.clipboard.writeText(text).then(() => {
+      floaters.push({ x: W / 2, y: H * 0.86, text: 'COPIED!', mult: 1, life: 1.5, maxLife: 1.5, vy: -0.8 });
+    });
+  }
+}
+
+// ── Main draw ──────────────────────────────────────────────────────────────
+function draw(dt) {
+  ctx.save();
+  if (shakeMag > 0.5) ctx.translate(shakeX, shakeY);
+
+  if (state === 'start') {
+    drawStartScreen();
+    frameCount++;
+  } else if (state === 'playing') {
+    drawBackground();
+    drawPipes();
+    drawSteam(dt);
+    drawPulseRings();
+    drops.forEach(drawDrop);
+    drawFunnel();
+    drawParticles();
+    drawHUD();
+  } else if (state === 'gameover') {
+    drawGameOverScreen();
+  }
+
+  ctx.restore();
+}
+
+// ── Game loop ──────────────────────────────────────────────────────────────
+function loop(ts) {
+  const dt = Math.min((ts - lastTime) / 1000, 0.05);
+  lastTime = ts;
+  update(dt);
+  draw(dt);
+  requestAnimationFrame(loop);
+}
+
+// ── Input ──────────────────────────────────────────────────────────────────
+function handleTap(e) {
+  e.preventDefault();
+  if (state === 'start') {
+    initGame();
+    state = 'playing';
+  } else if (state === 'playing') {
+    firePulse();
+  } else if (state === 'gameover') {
+    // Check if tapping share area
+    let clientY = e.clientY;
+    if (e.touches && e.touches.length) clientY = e.touches[0].clientY;
+    const rect = canvas.getBoundingClientRect();
+    const relY = (clientY - rect.top) / rect.height;
+    if (relY > 0.82 && relY < 0.9) {
+      shareScore();
+    } else {
+      initGame();
+      state = 'playing';
+    }
+  }
+}
+
+canvas.addEventListener('pointerdown', handleTap, { passive: false });
+document.addEventListener('keydown', e => {
+  if (e.code === 'Space' || e.code === 'Enter') {
+    e.preventDefault();
+    handleTap(e);
+  }
+});
+
+// ── Kick off ───────────────────────────────────────────────────────────────
+requestAnimationFrame(ts => { lastTime = ts; requestAnimationFrame(loop); });
+
+})();
+</script>
+</body>
+</html>
